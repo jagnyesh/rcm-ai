@@ -10,7 +10,9 @@ sources: hackerone_public
 > `LIVE_MODE=stand-in DEMO_ACCESS_CODE=<any local value> uv run --with uvicorn uvicorn rcm_ai.web:app`,
 > with no `ANTHROPIC_API_KEY` set. Never probe the Vercel deployment, never turn on live mode,
 > and never use or copy an API key. Don't set up OOB listeners, Burp or any MCP server; where a
-> step below needs one, record the finding as unconfirmed instead. Anything that calls a model
+> step below needs one (an OOB or webhook listener, a cloud-metadata fetch), skip it and record
+> the finding as unconfirmed. Skills this file names that aren't in `.claude/skills/` aren't
+> installed here; don't install them. Anything that calls a model
 > costs money and runs only with J's yes (`pytest -m live` included). Report findings to J
 > ranked by severity; fixes follow the tier rules in `CLAUDE.md`.
 
