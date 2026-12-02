@@ -13,5 +13,6 @@ Each record states one decision about the live demo and its deployment, the opti
 | [0007](0007-synthetic-data-only-no-phi.md) | Synthetic data only: bundled cases, no free-form claims, nothing stored | Proposed |
 | [0008](0008-rate-limits-and-cost-cap.md) | Rate limit and cap cost in three layers | Proposed |
 | [0009](0009-link-from-the-portfolio-site.md) | Link the demo from jagnyesh.github.io on its vercel.app address | Proposed |
+| [0010](0010-stop-an-abandoned-live-run.md) | Stop an abandoned live run before its next model call | Accepted |
 
 Facts about Vercel in these records come from Vercel's own docs, read on 2026-11-19. Recheck them before acting on them.
