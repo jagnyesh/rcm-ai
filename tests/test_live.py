@@ -188,6 +188,25 @@ def test_past_the_deadline_the_claim_goes_to_a_human_and_no_further_call_is_made
     assert "check" not in calls
 
 
+def test_a_closed_stream_stops_the_run_before_its_next_model_call():
+    # ADR 0010: closing the stream (the page closed) cancels the run like the deadline does.
+    case = load_case(EVAL / "ev-01.json")
+    release, calls = threading.Event(), []
+    inner = _backend("ev-01", calls)
+
+    def slow_extract(note, criteria):
+        release.wait(5)
+        return inner.extract(note, criteria)
+
+    gen = lv.stream(case.claim, case.note, GRAPH,
+                    lv.Backend(slow_extract, inner.check, inner.draft), deadline=30)
+    assert json.loads(next(gen))["event"] == "extraction_started"
+    gen.close()
+    release.set()
+    threading.Event().wait(0.5)  # let the worker reach its next call, which the cancel stops
+    assert "check" not in calls and "draft" not in calls
+
+
 STAND_IN = {"LIVE_MODE": "stand-in", "DEMO_ACCESS_CODE": "open-sesame"}
 
 
