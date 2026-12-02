@@ -185,8 +185,9 @@ def _line(event: dict) -> bytes:
 
 def stream(claim: Claim, note: str, graph: CoverageGraph, backend: Backend,
            deadline: float = DEADLINE) -> Iterator[bytes]:
-    """NDJSON events from a run in a worker thread. Past the deadline the run is cancelled before
-    its next model call, and an undecided claim goes to a human, as a refused response does."""
+    """NDJSON events from a run in a worker thread. Past the deadline, or when the stream is closed,
+    the run is cancelled before its next model call; past the deadline an undecided claim goes to a
+    human, as a refused response does."""
     events: queue.Queue = queue.Queue()
     cancelled = threading.Event()
 
@@ -203,18 +204,21 @@ def stream(claim: Claim, note: str, graph: CoverageGraph, backend: Backend,
     threading.Thread(target=work, daemon=True).start()
     end = time.monotonic() + deadline
     decided = False
-    while True:
-        try:
-            event = events.get(timeout=max(end - time.monotonic(), 0.001))
-        except queue.Empty:
-            cancelled.set()
-            if decided:
-                yield _line({"event": "error", "detail": "The appeal draft didn't finish in time."})
-            else:
-                yield _line({"event": "verdict", "verdict": asdict(Verdict("needs_human", (), reasons=(Reason(
-                    "timed_out", "The model didn't answer in time, so no evidence was used"),)))})
-            return
-        if event is None:
-            return
-        decided = decided or event["event"] == "verdict"
-        yield _line(event)
+    try:
+        while True:
+            try:
+                event = events.get(timeout=max(end - time.monotonic(), 0.001))
+            except queue.Empty:
+                cancelled.set()
+                if decided:
+                    yield _line({"event": "error", "detail": "The appeal draft didn't finish in time."})
+                else:
+                    yield _line({"event": "verdict", "verdict": asdict(Verdict("needs_human", (), reasons=(Reason(
+                        "timed_out", "The model didn't answer in time, so no evidence was used"),)))})
+                return
+            if event is None:
+                return
+            decided = decided or event["event"] == "verdict"
+            yield _line(event)
+    finally:
+        cancelled.set()  # a closed stream (the page went away) stops the run before its next call (ADR 0010)
