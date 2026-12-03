@@ -10,7 +10,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
-from fastapi import FastAPI, Header
+from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -64,7 +64,8 @@ class LiveRequest(BaseModel):
 
 
 @app.post("/api/live", response_model=None)
-def live(request: LiveRequest, x_access_code: str | None = Header(default=None)) -> JSONResponse | StreamingResponse:
+def live(request: LiveRequest, http: Request,
+         x_access_code: str | None = Header(default=None)) -> JSONResponse | StreamingResponse:
     """One case through extraction, the support check, the graph and, if overturnable, the draft
     and its citation check, streamed as one JSON line per step. Every gate runs before any call."""
     on, why = lv.status()
@@ -78,7 +79,7 @@ def live(request: LiveRequest, x_access_code: str | None = Header(default=None))
     note = case.note if request.note is None else request.note
     if not note.strip() or len(note) > lv.NOTE_LIMIT:
         return JSONResponse({"detail": f"The note must be 1 to {lv.NOTE_LIMIT} characters."}, status_code=422)
-    return StreamingResponse(lv.stream(case.claim, note, _graph(), _backend(case)),
+    return StreamingResponse(lv.stream(case.claim, note, _graph(), _backend(case), is_disconnected=http.is_disconnected),
                              media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
 
 

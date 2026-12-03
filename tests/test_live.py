@@ -51,6 +51,13 @@ def _backend(case_id: str, calls: list, letter: str = "We ask that the denial be
     return lv.Backend(extract, check, draft)
 
 
+def _read(chunks) -> list[bytes]:
+    """Every chunk of the async event stream, read outside a server."""
+    async def read():
+        return [c async for c in chunks]
+    return asyncio.run(read())
+
+
 def _no_calls() -> lv.Backend:
     def fail(*_):
         raise AssertionError("a gate let a model call through")
@@ -180,8 +187,8 @@ def test_past_the_deadline_the_claim_goes_to_a_human_and_no_further_call_is_made
         release.wait(5)
         return inner.extract(note, criteria)
 
-    events = [json.loads(b) for b in lv.stream(case.claim, case.note, GRAPH,
-                                               lv.Backend(slow_extract, inner.check, inner.draft), deadline=0.2)]
+    events = [json.loads(b) for b in _read(lv.stream(case.claim, case.note, GRAPH,
+                                                     lv.Backend(slow_extract, inner.check, inner.draft), deadline=0.2))]
     release.set()
     verdict = events[-1]["verdict"]
     assert verdict["outcome"] == "needs_human" and verdict["reasons"][0]["kind"] == "timed_out"

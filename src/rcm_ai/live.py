@@ -12,13 +12,14 @@ The model and its settings are the eval's own (extract.MODEL, EFFORT, MAX_TOKENS
 files), so a live run is the system the README measures.
 """
 
+import asyncio
 import hmac
 import json
 import os
 import queue
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
 
 from rcm_ai import appeal as ap
@@ -31,6 +32,7 @@ from rcm_ai.schemas import Claim, Evidence, Finding, Hop, Reason, Verdict
 NOTE_LIMIT = 4000
 # One overall deadline for the run, under Vercel Hobby's 300-second limit (ADR 0006).
 DEADLINE = 240.0
+POLL = 0.1  # seconds between checks for the next event, the deadline and a closed connection
 
 OFF = "Live mode is switched off on this deployment. The recorded cases are on the page."
 NOT_SET_UP = "Live mode is not set up on this deployment. The recorded cases are on the page."
@@ -124,7 +126,7 @@ def stand_in_backend(evidence: Evidence, pause: float = 1.0) -> Backend:
 
 
 class Cancelled(Exception):
-    """The deadline passed; no further model call is made."""
+    """The deadline passed or the client went away; no further model call is made."""
 
 
 def _served(e: Extraction) -> dict:
@@ -183,11 +185,11 @@ def _line(event: dict) -> bytes:
     return (json.dumps(event, ensure_ascii=False) + "\n").encode()
 
 
-def stream(claim: Claim, note: str, graph: CoverageGraph, backend: Backend,
-           deadline: float = DEADLINE) -> Iterator[bytes]:
-    """NDJSON events from a run in a worker thread. Past the deadline, or when the stream is closed,
-    the run is cancelled before its next model call; past the deadline an undecided claim goes to a
-    human, as a refused response does."""
+async def stream(claim: Claim, note: str, graph: CoverageGraph, backend: Backend, deadline: float = DEADLINE,
+                 is_disconnected: Callable[[], Awaitable[bool]] | None = None) -> AsyncIterator[bytes]:
+    """NDJSON events from a run in a worker thread. The run is cancelled before its next model call
+    once the deadline passes, the client disconnects or the response is cancelled (ADR 0010).
+    Past the deadline an undecided claim goes to a human, as a refused response does."""
     events: queue.Queue = queue.Queue()
     cancelled = threading.Event()
 
@@ -207,18 +209,23 @@ def stream(claim: Claim, note: str, graph: CoverageGraph, backend: Backend,
     try:
         while True:
             try:
-                event = events.get(timeout=max(end - time.monotonic(), 0.001))
+                event = events.get_nowait()
             except queue.Empty:
-                cancelled.set()
-                if decided:
-                    yield _line({"event": "error", "detail": "The appeal draft didn't finish in time."})
-                else:
-                    yield _line({"event": "verdict", "verdict": asdict(Verdict("needs_human", (), reasons=(Reason(
-                        "timed_out", "The model didn't answer in time, so no evidence was used"),)))})
-                return
+                if time.monotonic() >= end:
+                    cancelled.set()
+                    if decided:
+                        yield _line({"event": "error", "detail": "The appeal draft didn't finish in time."})
+                    else:
+                        yield _line({"event": "verdict", "verdict": asdict(Verdict("needs_human", (), reasons=(Reason(
+                            "timed_out", "The model didn't answer in time, so no evidence was used"),)))})
+                    return
+                if is_disconnected is not None and await is_disconnected():
+                    return
+                await asyncio.sleep(min(POLL, max(end - time.monotonic(), 0)))
+                continue
             if event is None:
                 return
             decided = decided or event["event"] == "verdict"
             yield _line(event)
     finally:
-        cancelled.set()  # a closed stream (the page went away) stops the run before its next call (ADR 0010)
+        cancelled.set()  # however the stream ends, no further model call is made
