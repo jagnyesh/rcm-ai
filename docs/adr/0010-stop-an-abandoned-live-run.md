@@ -31,7 +31,7 @@ The deadline path, the events and the backends stay as they are.
 
 - An abandoned run normally makes only the call in progress; the worst case is two calls (see Decision). A test drives this through the real endpoint on both ASGI disconnect paths. Over real HTTP it was checked with uvicorn, which declares ASGI 2.3, so the 2.4 path is checked in-process only.
 - On the 2.4 path, and when a send fails, the `finally` runs because CPython finalizes the abandoned async generator once nothing references it; Starlette doesn't close it. A reference cycle holding the response would delay the cancel.
-- How Vercel's Python runtime reports a disconnect has not been checked. If it declared ASGI 2.4 and answered `receive()` with `http.disconnect` right after the request body while the client was still connected, every live run would end after its first call with no verdict. Before live mode runs on this change, run one stand-in request on a preview deployment and confirm every event arrives.
+- How Vercel's Python runtime reports a disconnect has not been checked. If it declared ASGI 2.4 and answered `receive()` with `http.disconnect` right after the request body while the client was still connected, every live run would stop at its first check, after at most one call and with no verdict. Before live mode runs on this change, run one stand-in request on a preview deployment and confirm every event arrives.
 - Events reach the page up to about 0.1 s later than before, because of the polling.
 - This doesn't change the per-IP rate limit or the spend limit in ADR 0008, which stay the hard caps.
 - A run that finishes normally also sets the event on the way out, which has no effect because no call follows.
