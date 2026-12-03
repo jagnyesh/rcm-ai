@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.requests import ClientDisconnect
 
 from rcm_ai import live as lv
 from rcm_ai import web
@@ -238,16 +239,17 @@ def _abandon_mid_extract(spec: str, monkeypatch) -> list:
         leaving = asyncio.create_task(client_leaves_mid_extract())
         try:
             await asyncio.wait_for(web.app(scope, receive, send), 3)
-        except Exception:
-            pass  # a 2.4 server's disconnect surfaces as an exception; a run that never stops times out
+        except (ClientDisconnect, TimeoutError):
+            pass  # how a 2.4 server's disconnect surfaces; a run that never stops times out
         await leaving
 
     before = set(threading.enumerate())
     asyncio.run(main())
     release.set()  # the call in progress ends after the client has gone
-    for worker in set(threading.enumerate()) - before:
-        if worker.name.endswith("(work)"):  # the run's worker thread in live.stream()
-            worker.join(5)
+    workers = [t for t in set(threading.enumerate()) - before if t.name == lv.WORKER_NAME]
+    assert len(workers) == 1, "expected exactly one run worker thread"
+    workers[0].join(5)
+    assert not workers[0].is_alive(), "the run's worker didn't finish"
     return calls
 
 
