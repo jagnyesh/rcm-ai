@@ -239,8 +239,8 @@ def _abandon_mid_extract(spec: str, monkeypatch) -> list:
         leaving = asyncio.create_task(client_leaves_mid_extract())
         try:
             await asyncio.wait_for(web.app(scope, receive, send), 3)
-        except (ClientDisconnect, TimeoutError):
-            pass  # how a 2.4 server's disconnect surfaces; a run that never stops times out
+        except ClientDisconnect:
+            pass  # how a 2.4 server's disconnect surfaces; a run that never notices it times out and fails
         await leaving
 
     before = set(threading.enumerate())
