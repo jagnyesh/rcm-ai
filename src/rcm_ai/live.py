@@ -32,6 +32,7 @@ from rcm_ai.schemas import Claim, Evidence, Finding, Hop, Reason, Verdict
 NOTE_LIMIT = 4000
 # One overall deadline for the run, under Vercel Hobby's 300-second limit (ADR 0006).
 DEADLINE = 240.0
+WORKER_NAME = "rcm-ai-live-run"  # the thread that makes a run's model calls
 POLL = 0.1  # seconds between checks for the next event, the deadline and a closed connection
 
 OFF = "Live mode is switched off on this deployment. The recorded cases are on the page."
@@ -203,7 +204,7 @@ async def stream(claim: Claim, note: str, graph: CoverageGraph, backend: Backend
         finally:
             events.put(None)
 
-    threading.Thread(target=work, daemon=True).start()
+    threading.Thread(target=work, name=WORKER_NAME, daemon=True).start()
     end = time.monotonic() + deadline
     decided = False
     try:
