@@ -1,12 +1,14 @@
 """Live mode's gates and its event stream. The model calls are stand-ins built from each case's
 own evidence; no test here calls the model or the SDK."""
 
+import asyncio
 import json
 import threading
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.requests import ClientDisconnect
 
 from rcm_ai import live as lv
 from rcm_ai import web
@@ -48,6 +50,13 @@ def _backend(case_id: str, calls: list, letter: str = "We ask that the denial be
         return _ok({"letter": letter})
 
     return lv.Backend(extract, check, draft)
+
+
+def _read(chunks) -> list[bytes]:
+    """Every chunk of the async event stream, read outside a server."""
+    async def read():
+        return [c async for c in chunks]
+    return asyncio.run(read())
 
 
 def _no_calls() -> lv.Backend:
@@ -179,13 +188,75 @@ def test_past_the_deadline_the_claim_goes_to_a_human_and_no_further_call_is_made
         release.wait(5)
         return inner.extract(note, criteria)
 
-    events = [json.loads(b) for b in lv.stream(case.claim, case.note, GRAPH,
-                                               lv.Backend(slow_extract, inner.check, inner.draft), deadline=0.2)]
+    events = [json.loads(b) for b in _read(lv.stream(case.claim, case.note, GRAPH,
+                                                     lv.Backend(slow_extract, inner.check, inner.draft), deadline=0.2))]
     release.set()
     verdict = events[-1]["verdict"]
     assert verdict["outcome"] == "needs_human" and verdict["reasons"][0]["kind"] == "timed_out"
     threading.Event().wait(0.3)  # let the worker reach its next call, which the cancel stops
     assert "check" not in calls
+
+
+def _abandon_mid_extract(spec: str, monkeypatch) -> list:
+    """Run /api/live through the real ASGI app and its StreamingResponse, with a client that goes
+    away while the extract call is running. Returns the model calls the run made."""
+    release, entered, calls = threading.Event(), threading.Event(), []
+    inner = _backend("ev-01", calls)
+
+    def slow_extract(note, criteria):
+        entered.set()
+        release.wait(5)
+        return inner.extract(note, criteria)
+
+    monkeypatch.setattr(web, "_backend", lambda case: lv.Backend(slow_extract, inner.check, inner.draft))
+    body = json.dumps({"case": "ev-01"}).encode()
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": spec}, "http_version": "1.1",
+             "method": "POST", "scheme": "http", "path": "/api/live", "raw_path": b"/api/live",
+             "query_string": b"", "root_path": "", "client": ("test", 1), "server": ("test", 80),
+             "headers": [(b"content-type", b"application/json"), (b"x-access-code", b"open-sesame"),
+                         (b"content-length", str(len(body)).encode())]}
+    gone = asyncio.Event()
+    sent_body = False
+
+    async def receive():
+        nonlocal sent_body
+        if not sent_body:
+            sent_body = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if gone.is_set() and spec >= "2.4":
+            raise OSError("the client went away")  # how a 2.4 server reports a closed connection
+
+    async def client_leaves_mid_extract():
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+        gone.set()
+
+    async def main():
+        leaving = asyncio.create_task(client_leaves_mid_extract())
+        try:
+            await asyncio.wait_for(web.app(scope, receive, send), 3)
+        except ClientDisconnect:
+            pass  # how a 2.4 server's disconnect surfaces; a run that never notices it times out and fails
+        await leaving
+
+    before = set(threading.enumerate())
+    asyncio.run(main())
+    release.set()  # the call in progress ends after the client has gone
+    workers = [t for t in set(threading.enumerate()) - before if t.name == lv.WORKER_NAME]
+    assert len(workers) == 1, "expected exactly one run worker thread"
+    workers[0].join(5)
+    assert not workers[0].is_alive(), "the run's worker didn't finish"
+    return calls
+
+
+@pytest.mark.parametrize("spec", ["2.3", "2.4"])
+def test_a_closed_page_stops_the_run_before_its_next_model_call(stand_in, monkeypatch, spec):
+    # ADR 0010: through the real endpoint, the call in progress finishes and nothing after it starts.
+    assert _abandon_mid_extract(spec, monkeypatch) == ["extract"]
 
 
 STAND_IN = {"LIVE_MODE": "stand-in", "DEMO_ACCESS_CODE": "open-sesame"}
